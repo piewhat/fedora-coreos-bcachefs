@@ -16,9 +16,9 @@ ARG BCACHEFS_REF
 # broke the userspace build. Keep the builder on older headers. Set
 # TOOLS_KERNEL_HEADERS=kernel-headers to drop the pin once upstream handles 7.3.
 ARG TOOLS_KERNEL_HEADERS="kernel-headers < 7.3"
-ENV RPM_TOPDIR=/root/rpmbuild \
-    RPM_BUILD_NOSOURCEDEBUG=1
+ENV RPM_TOPDIR=/root/rpmbuild
 WORKDIR /build
+
 # make -j interleaves output from many jobs, so on failure the real error is
 # thousands of lines above the last line printed. Keep a log and print the
 # error lines when the build fails.
@@ -43,6 +43,7 @@ RUN set -eux; set -o pipefail; \
         keyutils-libs-devel \
         findutils \
         systemd-devel \
+        dracut \
         clang-devel \
         llvm-devel \
         bindgen-cli \
@@ -59,6 +60,10 @@ RUN set -eux; set -o pipefail; \
     git clone https://github.com/koverstreet/bcachefs-tools.git; \
     cd bcachefs-tools; \
     git checkout "$BCACHEFS_REF"; \
+    sed -i \
+        's/rpmbuild --build-in-place -bb /rpmbuild --build-in-place -bb --undefine "_debugsource_packages" /' \
+        Makefile; \
+    grep -F 'rpmbuild --build-in-place -bb --undefine "_debugsource_packages"' Makefile; \
     make rpm -j"$(nproc)" 2>&1 | tee /tmp/make-rpm.log || { \
         echo "=== make rpm failed: error lines ==="; \
         grep -nE 'error(\[|:)|\*\*\*|Error [0-9]|Killed|fatal|panicked|undefined reference' /tmp/make-rpm.log | head -40 || true; \
@@ -72,7 +77,8 @@ COPY --from=kinfo /kver /kvr /karch /
 COPY certs/MOK.der /MOK.der
 ARG SIGNING_FINGERPRINT=""
 RUN set -eux; \
-    dnf install -y fedora-repos-archive dkms rpm-build kmod openssl xz zstd; \
+    dnf install -y fedora-repos-archive dkms rpm-build kmod openssl xz zstd \
+        rust rust-src cargo bindgen-cli; \
     if ! dnf install -y \
         "kernel-core-$(cat /kver)" \
         "kernel-modules-core-$(cat /kver)" \
@@ -179,10 +185,16 @@ RUN --mount=type=bind,from=tools,source=/root/rpmbuild/RPMS,target=/tools-rpms \
     set -eux; \
     test -n "$FCOS_MAJOR"; \
     case "$FCOS_MAJOR" in ''|*[!0-9]*) echo "FATAL: FCOS_MAJOR must be numeric, got '$FCOS_MAJOR'"; exit 1;; esac; \
+    TOOLS_RPM=$(find /tools-rpms -maxdepth 2 -type f -name 'bcachefs-tools-*.rpm' -print -quit); \
+    if [ -z "$TOOLS_RPM" ]; then \
+        echo "FATAL: bcachefs-tools RPM not found in /tools-rpms; available RPMs:"; \
+        find /tools-rpms -maxdepth 2 -type f -name '*.rpm' -print; \
+        exit 1; \
+    fi; \
     if [ "$FCOS_MAJOR" -le 44 ]; then \
-        rpm-ostree install -y mokutil /tools-rpms/*/bcachefs-tools-0*.rpm /kmod-rpms/kmod-bcachefs-*.rpm; \
+        rpm-ostree install -y mokutil /tools-rpms/*/bcachefs-tools-*.rpm /kmod-rpms/kmod-bcachefs-*.rpm; \
     else \
-        dnf install -y mokutil /tools-rpms/*/bcachefs-tools-0*.rpm /kmod-rpms/kmod-bcachefs-*.rpm; \
+        dnf install -y mokutil /tools-rpms/*/bcachefs-tools-*.rpm /kmod-rpms/kmod-bcachefs-*.rpm; \
         dnf clean all; \
         rm -rf /var/cache/dnf /var/cache/libdnf5 /var/log/dnf* /var/log/hawkey*; \
     fi; \
